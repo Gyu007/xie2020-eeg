@@ -1,288 +1,329 @@
-from typing import List, Tuple, Any
-from pathlib import Path
-from dataclasses import dataclass
+from typing import List, Tuple, Dict, Iterable, Optional
 
 import os
+import sys
 import json
+import argparse
 import mne
 import numpy as np
-import scipy.io as spio
-from tqdm import tqdm
-from eeg_positions import get_elec_coords
+from pathlib import Path
+from dataclasses import asdict, dataclass
+from scipy.io import loadmat
+from tqdm.auto import tqdm
 
-@dataclass
-class Config:
-    n_channels: int = 63 # Removed reference channel [Fpz]
-    n_times_vp: int = 1701
-    n_times_vi: int = 3401
-    n_conditions: int = 12
-    max_n_trials: int = 80
-    sfreq: float = 1000
-    bin_size: int = 20
+from core.utils.logger import Logger
 
-    path: str = "data/PreprocData"
-    montage_name: str = "1005"
 
-    def __post_init__(self):
-        self.path = Path(self.path) 
-
-def run_tf_analysis(
-    data_epochs: mne.EpochsArray,
-    freqs: np.ndarray,
-    n_cycles: float
-) -> Tuple[np.ndarray, np.ndarray]:
-    """ Perform Time-Frequency (TF) analysis using
-        complex Morlet wavelets and apply baseline correction.
-
-        This function calculates the time-frequency representation of the input EEG epochs,
-        converts the resulting power to absolute magnitude (amplitude), and applies a decibel (dB) 
-        conversion based on a specified baseline period (-500 ms to -300 ms).
-
-    Args:
-        data_epochs (mne.EpochsArray): The epoched EEG data to be analyzed.
-        freqs (np.ndarray): An array of frequencies of interest for the TF analysis.
-        n_cycles (float): The number of cycles to use for the Morlet wavelets.
-
-    Returns:
-        Tuple[np.ndarray, np.ndarray]:
-            - tf_db (np.ndarray): The baseline-corrected time-frequency amplitude data in decibels (dB).
-            - times (np.ndarray): The time vector corresponding to the epoch data.
-    """
-    # complex Morlet wavelet
-    tfr = data_epochs.compute_tfr(
-        method="morlet", freqs=freqs, n_cycles=n_cycles,
-        output="power", average=False, n_jobs=-1, verbose=False,
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input-dir", type=Path, default=Path("data/PreprocData"))
+    parser.add_argument("--output-dir", type=Path, default=Path("data/PreprocTFR"))
+    parser.add_argument(
+        "--subjects",
+        nargs="*",
+        help="Optional participant subset, e.g. subj01 subj02 (default: all extracted subjects)",
     )
-    # Convert Absolute Magnitude(amplitude)
-    tf_mag = np.sqrt(tfr.data)
+    parser.add_argument(
+        "--chunk-trials",
+        type=int,
+        default=8,
+        help="Trials processed together during TFR computation (default: 8)",
+    )
+    parser.add_argument(
+        "--n-jobs",
+        type=int,
+        default=-1,
+        help="MNE parallel workers; -1 uses all available cores (default: -1)",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace existing subject NPZ outputs",
+    )
+    parser.add_argument(
+        "--log-dir",
+        type=Path,
+        default=Path("logs"),
+        help="Directory for Seoul-time execution logs (default: logs)",
+    )
+    return parser.parse_args()
 
-    # Baseline (-500 ~ -300 ms)
-    times = tfr.times
-    base_mask = (times >= -0.5) & (times <= -0.3)
-    baseline_mean = np.mean(tf_mag[..., base_mask], axis=-1, keepdims=True)
 
-    # Convert dB (amplitude 비 → ×20)
-    tf_db = 20 * np.log10(tf_mag / (baseline_mean + 1e-10))
-    return tf_db, times
+@dataclass(frozen=True)
+class PreprocessConfig:
+    sfreq: float = 1000.0
+    epoch_tmin: float = -0.6
+    wavelet_seconds: float = 0.6
+    baseline_tmin: float = -0.5
+    baseline_tmax: float = -0.3
+    analysis_tmin: float = -0.2
+    perception_tmax: float = 0.8
+    imagery_tmax: float = 2.5
+    n_freqs: int = 20
+    fmin: float = 5.0
+    fmax: float = 31.0
+    bin_samples: int = 20
+    chunk_trials: int = 8
 
-def crop_and_resample(
-    tf_data: np.ndarray,
-    times: np.ndarray,
-    config: Config,
+
+BAND_SLICES: Dict[str, slice] = {
+    "theta": slice(0, 5),
+    "alpha": slice(5, 11),
+    "beta": slice(11, 20),
+}
+
+
+def _load_channel_names(channel_file: Path) -> List[str]:
+    mat = loadmat(channel_file, squeeze_me=True, struct_as_record=False)
+    channel_structs = np.atleast_1d(mat["channelloc"])
+    return [str(ch.labels) for ch in channel_structs]
+
+
+def _load_bad_channel_masks(subject_dir: Path, n_channels: int) -> Dict[str, np.ndarray]:
+    info_file = subject_dir / "info_channel.mat"
+    if not info_file.exists():
+        return {
+            "per": np.zeros(n_channels, dtype=bool),
+            "img": np.zeros(n_channels, dtype=bool),
+        }
+    mat = loadmat(info_file, variable_names=["per_channels", "img_channels"])
+    return {
+        "per": np.asarray(mat.get("per_channels", np.zeros(n_channels))).ravel().astype(bool),
+        "img": np.asarray(mat.get("img_channels", np.zeros(n_channels))).ravel().astype(bool),
+    }
+
+
+def _analysis_time_mask(times: np.ndarray, tmin: float, tmax: float) -> np.ndarray:
+    # Half-open [tmin, tmax): -200..800 ms and -200..2500 ms contain exactly
+    # 1000/2700 samples at 1 kHz, hence 50/135 non-overlapping 20-ms bins.
+    tol = 0.5 / 1000.0
+    return (times >= tmin - tol) & (times < tmax - tol)
+
+
+def _transform_chunk(
+    chunk: np.ndarray,
+    info: mne.Info,
+    cfg: PreprocessConfig,
+    freqs: np.ndarray,
+    task_tmax: float,
+    n_jobs: int,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """ Crop the time-frequency data to a target continuous window and resample it via binning.
+    """Transform trials to dB-normalized band patterns at 50 Hz.
 
-        This function expects dB-normalized time-frequency data (where baseline correction, 
-        e.g., -500 to -300 ms, has already been applied). It isolates a continuous segment 
-        from `pre_stim` to `tmax`, entirely discarding the baseline period, and then downsamples 
-        the data by averaging over specified time bins.
-
-    Args:
-        tf_data (np.ndarray): The dB-normalized time-frequency data.
-        tmax (float): The end time of the task epoch (e.g., 0.8 for Perception, 2.5 for Imagery).
-        config (Config): Configuration object containing `bin_size` (number of samples per bin).
-
-    Returns:
-        Tuple[np.ndarray, np.ndarray]:
-            - ds_data (np.ndarray): The cropped and downsampled (binned) time-frequency data.
-            - ds_times (np.ndarray): The downsampled time vector representing the start of each bin.
+    Returns trial x band x channel x time-bin and the bin-center times.
     """
-    # Crop: Use only continuous section from -0.2s to {tmax}s (excluding baseline section)
-    mask = (times >= 0.2) & (times <= 0.2)
-    data_cropped = tf_data[..., mask]
-    times_cropped = times[mask]
+    epochs = mne.EpochsArray(
+        chunk,
+        info,
+        tmin=cfg.epoch_tmin,
+        baseline=(None, 0.0),
+        verbose=False,
+    )
+    tfr = epochs.compute_tfr(
+        method="morlet",
+        freqs=freqs,
+        n_cycles=freqs * cfg.wavelet_seconds,
+        output="power",
+        average=False,
+        n_jobs=n_jobs,
+        verbose=False,
+    )
 
-    # bin_size(=20; sample=20ms) Unit Binning average
-    truncated_len = (data_cropped.shape[-1] // config.bin_size) * config.bin_size
-    data_sub = data_cropped[..., :truncated_len]
-    ds_data = data_sub.reshape(*data_sub.shape[:-1], -1, config.bin_size).mean(axis=-1)
+    # The paper first takes the square root of the TF coefficients, then
+    # expresses relative amplitude change in dB against -500..-300 ms.
+    amplitude = tfr.data
+    np.sqrt(amplitude, out=amplitude)
+    base_mask = (tfr.times >= cfg.baseline_tmin) & (tfr.times <= cfg.baseline_tmax)
+    if not base_mask.any():
+        raise RuntimeError("The -500 to -300 ms TFR baseline is absent from the epoch.")
+    baseline = amplitude[..., base_mask].mean(axis=-1, keepdims=True)
+    eps = np.finfo(amplitude.dtype).tiny
+    np.divide(amplitude, np.maximum(baseline, eps), out=amplitude)
+    np.maximum(amplitude, eps, out=amplitude)
+    np.log10(amplitude, out=amplitude)
+    amplitude *= 20.0
 
-    # Downsample the time axis in the same way (representative time point of each bin = bin starting point)
-    ds_times = times_cropped[:truncated_len:config.bin_size]
+    keep = _analysis_time_mask(tfr.times, cfg.analysis_tmin, task_tmax)
+    selected = amplitude[..., keep]
+    selected_times = tfr.times[keep]
+    if selected.shape[-1] % cfg.bin_samples:
+        raise RuntimeError(
+            f"Analysis interval has {selected.shape[-1]} samples, which is not "
+            f"divisible by bin_samples={cfg.bin_samples}."
+        )
 
-    return ds_data, ds_times
+    n_bins = selected.shape[-1] // cfg.bin_samples
+    # trial x channel x frequency x 50-Hz time-bin
+    binned = selected.reshape(*selected.shape[:-1], n_bins, cfg.bin_samples).mean(axis=-1)
+    bin_times = selected_times.reshape(n_bins, cfg.bin_samples).mean(axis=1)
 
-def get_mne_info(config: Any) -> Tuple[mne.Info, Any, List[str]]:
-    """ Create an MNE Info object by mapping raw EEGLAB channel labels to a standard MNE montage.
+    # Frequency aggregation occurs after dB normalization and temporal binning.
+    bands = np.stack(
+        [binned[:, :, sl, :].mean(axis=2) for sl in BAND_SLICES.values()],
+        axis=1,
+    )
+    return bands.astype(np.float32, copy=False), bin_times
 
-        This function loads original channel locations from a MATLAB (.mat) file, matches them
-        to a specified standard MNE montage (case-insensitively), and constructs the MNE Info 
-        object required for further EEG processing and visualization.
 
-    Args:
-        config (Any): Configuration object containing:
-            - path (Path): The base path where 'channel_labels.mat' is located.
-            - montage_name (str): The standard montage system name (e.g., 'standard_1020').
-            - sfreq (float): The sampling frequency of the EEG data.
+def _process_task(
+    mat_file: Path,
+    task_tmax: float,
+    info: mne.Info,
+    cfg: PreprocessConfig,
+    freqs: np.ndarray,
+    n_jobs: int,
+    logger: Logger,
+) -> Tuple[np.ndarray, np.ndarray]:
+    logger.info("Loading task data: %s", mat_file)
+    data = np.asarray(loadmat(mat_file, variable_names=["dataMat"])["dataMat"])
+    if data.ndim != 4 or data.shape[2] != len(info["ch_names"]):
+        raise ValueError(
+            f"Unexpected dataMat shape in {mat_file}: {data.shape}; expected "
+            "condition x trial x channel x time."
+        )
+    logger.info("Loaded %s with shape=%s dtype=%s", mat_file.name, data.shape, data.dtype)
 
-    Returns:
-        Tuple[mne.Info, Any, List[str]]:
-            - info (mne.Info): The created MNE Info object containing channel metadata.
-            - montage (mne.channels.DigMontage): The standard EEG montage object.
-            - mne_standard_names (List[str]): A list of the successfully mapped standard channel names.
-    """
-    # Load raw channel labels from the specified MATLAB file
-    chanlocs = spio.loadmat(config.path / "channel_labels.mat")['channelloc'][0]
+    n_conditions, n_trials, n_channels, _ = data.shape
+    output: Optional[np.ndarray] = None
+    output_times: Optional[np.ndarray] = None
 
-    # Extract raw channel names into a list
-    raw_ch_names = []
-    for ch in chanlocs:
-        raw_ch_names.append(ch[0][0])
+    progress = tqdm(total=n_conditions * n_trials, desc=mat_file.stem, leave=False)
+    for condition in range(n_conditions):
+        for start in range(0, n_trials, cfg.chunk_trials):
+            stop = min(start + cfg.chunk_trials, n_trials)
+            transformed, times = _transform_chunk(
+                data[condition, start:stop], info, cfg, freqs, task_tmax, n_jobs
+            )
+            if output is None:
+                output = np.empty(
+                    (n_conditions, n_trials, len(BAND_SLICES), n_channels, len(times)),
+                    dtype=np.float32,
+                )
+                output_times = times.astype(np.float64)
+            output[condition, start:stop] = transformed
+            progress.update(stop - start)
+    progress.close()
+    assert output is not None and output_times is not None
+    logger.info("Completed %s; output shape=%s", mat_file.name, output.shape)
+    return output, output_times
 
-    # Retrieve the standard montage and create a lowercase mapping for case-insensitive comparison
-    montage = get_elec_coords(system=config.montage_name, as_mne_montage=True)
-    montage_ch_names = montage.ch_names
-    montage_lower_map = {name.lower(): name for name in montage_ch_names}
-
-    # Map raw channel names to standard MNE channel names
-    mne_standard_names = []
-    missing_channels = []
-    
-    for name in raw_ch_names:
-        name_lower = name.lower()
-        if name_lower in montage_lower_map:
-            official_name = montage_lower_map[name_lower]
-            mne_standard_names.append(official_name)
-        else:
-            mne_standard_names.append(name)
-            missing_channels.append(name)
-
-    # Print matching statistics and results
-    print(f"1) Raw EEGLAB channel names (Top 5): {raw_ch_names[:5]}")
-    print(f"2) Matched MNE standard channel names (Top 5): {mne_standard_names[:5]}")
-
-    # Check for any unmapped channels and print the status
-    if missing_channels:
-        print(f"\n⚠️ Channels failed to match with the standard montage ({len(missing_channels)}): {missing_channels}")
-    else:
-        print(f"\n✅ All {len(raw_ch_names)} channels were successfully matched with the MNE standard montage!")
-
-    # Create the MNE Info object and apply the resolved standard montage
-    info = mne.create_info(ch_names=mne_standard_names, sfreq=config.sfreq, ch_types='eeg')
-    info.set_montage(montage)
-    
-    return info, montage, mne_standard_names
 
 def preprocess_subject(
-    subject: str,
-    info: mne.Info,
-    config: Config
-) -> None:
-    """ Preprocess raw EEG data for a single subject and save the processed Time-Frequency features.
+    subject_dir: Path,
+    output_dir: Path,
+    channel_names: List[str],
+    cfg: PreprocessConfig,
+    n_jobs: int,
+    overwrite: bool,
+    logger: Logger,
+) -> Path:
+    output_file = output_dir / f"{subject_dir.name}.npz"
+    if output_file.exists() and not overwrite:
+        with np.load(output_file) as existing:
+            saved_config = json.loads(str(existing["metadata_json"].item()))
+        current_config = asdict(cfg)
+        if saved_config != current_config:
+            raise RuntimeError(
+                f"Existing output uses a different preprocessing configuration: {output_file}. "
+                "Run again with --overwrite."
+            )
+        logger.info("Skip existing output: %s", output_file)
+        return output_file
 
-        This function loads MATLAB (.mat) files for both Visual Perception ('per') and 
-        Visual Imagery ('img') tasks. It reshapes the 2D arrays into 3D continuous epochs, 
-        generates corresponding condition labels, and performs Morlet wavelet-based 
-        Time-Frequency (TF) analysis. The results are cropped, downsampled, and saved 
-        as a NumPy (.npy) dictionary file for subsequent modeling.
+    for name in ("per.mat", "img.mat"):
+        if not (subject_dir / name).exists():
+            raise FileNotFoundError(
+                f"{subject_dir / name} not found. Extract the participant tar files first."
+            )
 
-    Args:
-        subject (str): The subject identifier or directory name.
-        info (mne.Info): The MNE Info object containing channel metadata and sampling rate.
-        config (Config): Configuration object containing parameters such as paths,
-                         number of conditions, number of channels, and time points.
-    """
-    
-    # =====================================================================
-    # 1. Data Loading and Reshaping
-    # =====================================================================
-    # Load raw EEG data from MATLAB files
-    per_raw_data = spio.loadmat(config.path / subject / "per.mat")["dataMat"]
-    img_raw_data = spio.loadmat(config.path / subject / "img.mat")["dataMat"]
-    
-    # Reshape flattened arrays into 3D tensors: (Total Trials, Channels, Timepoints)
-    # Total trials = config.n_conditions * trials_per_condition (shape[1])
-    per_data = per_raw_data.reshape(config.n_conditions * per_raw_data.shape[1], config.n_channels, config.n_times_vp)
-    img_data = img_raw_data.reshape(config.n_conditions * img_raw_data.shape[1], config.n_channels, config.n_times_vi)
-    
-    # Generate label arrays for both conditions
-    # Example: [0,0..., 1,1..., 2,2...] corresponding to each trial block
-    per_labels = np.repeat(np.arange(config.n_conditions), per_raw_data.shape[1])
-    img_labels = np.repeat(np.arange(config.n_conditions), img_raw_data.shape[1])
+    info = mne.create_info(channel_names, sfreq=cfg.sfreq, ch_types="eeg")
+    freqs = np.logspace(np.log10(cfg.fmin), np.log10(cfg.fmax), cfg.n_freqs)
+    bad_masks = _load_bad_channel_masks(subject_dir, len(channel_names))
 
-    # Initialize lists to store the processed results per condition
-    per_datas = []
-    img_datas = []
-    per_labels_list = []
-    img_labels_list = []
-
-    # =====================================================================
-    # 2. Time-Frequency (TF) Analysis Setup
-    # =====================================================================
-    # Define 20 log-spaced frequencies from 5 Hz to 31 Hz (Theta to Beta bands)
-    freqs = np.logspace(np.log10(5), np.log10(31), 20)
-    
-    # Define the number of cycles for Morlet wavelets (scales adaptively with frequency)
-    n_cycles = freqs * 0.600
-
-    # =====================================================================
-    # 3. Epoching and Feature Extraction per Condition
-    # =====================================================================
-    for i in range(config.n_conditions):
-        # Create boolean masks to extract trials for the specific condition 'i'
-        per_label_mask = (per_labels == i)
-        img_label_mask = (img_labels == i)
-
-        # Convert NumPy arrays to MNE EpochsArray (tmin=-0.6 aligns the pre-stimulus baseline)
-        per_epochs = mne.EpochsArray(per_data[per_label_mask], info, tmin=-0.6, verbose=False)
-        img_epochs = mne.EpochsArray(img_data[img_label_mask], info, tmin=-0.6, verbose=False)
-
-        # Compute dB-normalized Time-Frequency representation
-        tf_per_db, times_per = run_tf_analysis(per_epochs, freqs, n_cycles, config.sfreq)
-        tf_img_db, times_img = run_tf_analysis(img_epochs, freqs, n_cycles, config.sfreq)
-
-        # Crop out the baseline and resample (binning) the continuous task segment
-        # Perception task ends at 0.8s, Imagery task ends at 2.5s
-        per_results = crop_and_resample(tf_per_db, times_per, 0.8, config)
-        img_results = crop_and_resample(tf_img_db, times_img, 2.5, config)
-
-        # Append the cropped & resampled data (index 0) and labels to the aggregate lists
-        per_datas.append(per_results[0])
-        img_datas.append(img_results[0])
-        per_labels_list.append(per_labels[per_label_mask])
-        img_labels_list.append(img_labels[img_label_mask])
-
-    # =====================================================================
-    # 4. Data Serialization
-    # =====================================================================
-    # Save the aggregated lists as a dictionary in a NumPy pickle file
-    save_path = config.path / subject / "preprocess.npy"
-    np.save(
-        save_path,
-        {"eeg": {"per": per_datas, "img": img_datas,},
-         "label": {"per": per_labels_list, "img": img_labels_list}},
-        allow_pickle=True
+    logger.info(
+        "%s: bad-channel flags per=%d, img=%d (data retained exactly as supplied)",
+        subject_dir.name,
+        int(bad_masks["per"].sum()),
+        int(bad_masks["img"].sum()),
     )
-    print(f"💾 Saved preprocessing file to: {save_path}")
+    per, per_times = _process_task(
+        subject_dir / "per.mat", cfg.perception_tmax, info, cfg, freqs, n_jobs, logger
+    )
+    img, img_times = _process_task(
+        subject_dir / "img.mat", cfg.imagery_tmax, info, cfg, freqs, n_jobs, logger
+    )
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    temp_file = output_file.with_suffix(".tmp.npz")
+    np.savez(
+        temp_file,
+        per=per,
+        img=img,
+        per_times=per_times,
+        img_times=img_times,
+        freqs=freqs,
+        band_names=np.asarray(list(BAND_SLICES)),
+        channel_names=np.asarray(channel_names),
+        per_bad_channels=bad_masks["per"],
+        img_bad_channels=bad_masks["img"],
+        metadata_json=np.asarray(json.dumps(asdict(cfg), sort_keys=True)),
+    )
+    os.replace(temp_file, output_file)
+    logger.info("Saved subject output: %s", output_file)
+    return output_file
 
 
-def main():
-    config = Config()
-    info, montage, mne_standard_names = get_mne_info(config)
+def _discover_subjects(input_dir: Path, requested: Optional[Iterable[str]]) -> List[Path]:
+    if requested:
+        subjects = [input_dir / name for name in requested]
+    else:
+        subjects = sorted(p for p in input_dir.glob("subj[0-9][0-9]") if p.is_dir())
+    if not subjects:
+        raise FileNotFoundError(
+            f"No extracted subjXX directories found under {input_dir}. "
+            "Run extract_danier_2020.sh first."
+        )
+    return subjects
 
-    save_dir = config.path.parent
-    montage_save_path = save_dir / f"montage-dig.fif"
-    montage.save(str(montage_save_path), overwrite=True, verbose=False)
-    print(f"💾 Saved standard montage metadata to: {montage_save_path}")
 
-    json_save_path = save_dir / "ch_names.json"
-    with open(json_save_path, 'w', encoding='utf-8') as f:
-        json.dump(mne_standard_names, f, indent=4, ensure_ascii=False)
-    print(f"💾 Saved standard channel names list to: {json_save_path}")
+def main(args: argparse.Namespace, logger: Logger) -> None:
+    if args.chunk_trials < 1:
+        raise ValueError("--chunk-trials must be at least 1.")
+    if args.n_jobs == 0:
+        raise ValueError("--n-jobs cannot be 0.")
 
-    # Skip the first entry if it's not a subject folder (e.g., .DS_Store or similar)
-    subjects = sorted(os.listdir(config.path))[1:]
-
-    pbar = tqdm(subjects)
-    for subject in pbar:
-        pbar.set_description(f"Preprocessing {subject}")
-        preprocess_subject(subject, info, config)
+    cfg = PreprocessConfig(chunk_trials=args.chunk_trials)
+    logger.info("Arguments: %s", vars(args))
+    logger.info("Preprocessing configuration: %s", asdict(cfg))
+    channel_names = _load_channel_names(args.input_dir / "channel_labels.mat")
+    subjects = _discover_subjects(args.input_dir, args.subjects)
+    logger.info("Discovered %d participant(s): %s", len(subjects), [p.name for p in subjects])
+    for subject_dir in tqdm(subjects, desc="participants"):
+        logger.info("Starting participant: %s", subject_dir.name)
+        preprocess_subject(
+            subject_dir,
+            args.output_dir,
+            channel_names,
+            cfg,
+            args.n_jobs,
+            args.overwrite,
+            logger,
+        )
+        logger.info("Finished participant: %s", subject_dir.name)
 
 
 if __name__ == "__main__":
+    args = parse_args()
     try:
-        main()
-    except Exception as e:
-        print(f"An error occurred: {e}")
+        logger = Logger(Path(__file__).name, args.log_dir)
+        main(args, logger)
+    except Exception as error:
+        if "logger" in locals():
+            logger.exception("Execution failed: %s", error)
+        print(f"❌ {type(error).__name__}: {error}", file=sys.stderr)
+        raise
     finally:
-        print("😊 Preprocessing completed.")
+        if "logger" in locals():
+            logger.info("finish!")
+            logger.close()
+        print("😊 finish!")

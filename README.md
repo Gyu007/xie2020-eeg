@@ -3,22 +3,24 @@ This repository was created to reproduce experiments in</br>
 [Visual Imagery and Perception Share Neural Representations in the Alpha Frequency Band](https://www.sciencedirect.com/science/article/pii/S096098222030590X)
 
 ## Environment Setting
-1. Create environment
+1. Create the environment and install libraries
 ```
-conda create -n neuro python=3.10
-conda activate neuro
+chmod +x setup.sh
+./setup.sh
 ```
-2. Install libraries
+
+Before running `setup.sh`, check the [PyTorch Previous Versions](https://pytorch.org/get-started/previous-versions/)
+page and select a PyTorch version and CUDA build compatible with the CUDA version supported by your PC.
+Update the PyTorch version numbers and the `--index-url` in the PyTorch installation block in `setup.sh`
+with the command shown on that page. If your PC does not support CUDA, use the CPU installation command
+instead by setting the index URL to `https://download.pytorch.org/whl/cpu`.
+
+2. Jupyter notebook kernel connection
 ```
-pip install -r requirements.txt
+conda activate neuro-decode
+python -m ipykernel install --user --name neuro-decode --display-name neuro-decode
 ```
-3. Jupyter notebook kernel connection
-- Install `ipykernel`
-- Connect virtual environment to Jupyter notebook
-```
-pip install ipykernel
-python -m ipykernel install --user --name neuro --display-name neuro
-```
+`ipykernel` is installed by `setup.sh` through `requirements.txt`, so it does not need to be installed separately.
 
 ## Data available
 
