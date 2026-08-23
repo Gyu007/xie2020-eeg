@@ -18,7 +18,7 @@ instead by setting the index URL to `https://download.pytorch.org/whl/cpu`.
 2. Jupyter notebook kernel connection
 ```
 conda activate neuro-decode
-python -m ipykernel install --user --name neuro-decode --display-name neuro-decode
+python -m ipykernel install --user --name neuro --display-name neuro
 ```
 `ipykernel` is installed by `setup.sh` through `requirements.txt`, so it does not need to be installed separately.
 
