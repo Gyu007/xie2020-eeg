@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass
 from scipy.io import loadmat
 from tqdm.auto import tqdm
 
-from core.utils.logger import Logger
+from utils.logger import Logger
 
 
 def parse_args() -> argparse.Namespace:
