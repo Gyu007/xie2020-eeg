@@ -1,23 +1,27 @@
-from typing import List, Tuple, Dict, Iterable, Optional
-
+#!/usr/bin/env python3
+import argparse
+import json
 import os
 import sys
-import json
-import argparse
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Tuple
+
 import mne
 import numpy as np
-from pathlib import Path
-from dataclasses import asdict, dataclass
 from scipy.io import loadmat
 from tqdm.auto import tqdm
 
-from utils.logger import Logger
+from core.utils import Logger
 
 
 def parse_args() -> argparse.Namespace:
+    """List and parse every command-line option supported by this script."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-dir", type=Path, default=Path("data/PreprocData"))
-    parser.add_argument("--output-dir", type=Path, default=Path("data/PreprocTFR"))
+    parser.add_argument(
+        "--output-dir", type=Path, default=Path("data/PreprocTFR")
+    )
     parser.add_argument(
         "--subjects",
         nargs="*",
@@ -66,11 +70,25 @@ class PreprocessConfig:
     chunk_trials: int = 8
 
 
-BAND_SLICES: Dict[str, slice] = {
-    "theta": slice(0, 5),
-    "alpha": slice(5, 11),
-    "beta": slice(11, 20),
+BAND_RANGES: Dict[str, Tuple[float, float]] = {
+    "theta": (5.0, 7.0),
+    "alpha": (8.0, 13.0),
+    "beta": (14.0, 31.0),
 }
+BAND_INDICES: Dict[str, np.ndarray] = {
+    # Preserve the original preprocessing convention: 5, 6, and 9 bins.
+    "theta": np.arange(0, 5, dtype=np.int64),
+    "alpha": np.arange(5, 11, dtype=np.int64),
+    "beta": np.arange(11, 20, dtype=np.int64),
+}
+
+
+def _band_indices(freqs: np.ndarray) -> Dict[str, np.ndarray]:
+    if len(freqs) != 20:
+        raise ValueError("The current band-bin convention requires exactly 20 frequencies")
+    indices = {name: values.copy() for name, values in BAND_INDICES.items()}
+    indices["broadband"] = np.arange(len(freqs), dtype=np.int64)
+    return indices
 
 
 def _load_channel_names(channel_file: Path) -> List[str]:
@@ -108,9 +126,9 @@ def _transform_chunk(
     task_tmax: float,
     n_jobs: int,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Transform trials to dB-normalized band patterns at 50 Hz.
+    """Transform trials to frequency-resolved dB TFRs at 50 Hz.
 
-    Returns trial x band x channel x time-bin and the bin-center times.
+    Returns trial x frequency x channel x time-bin and the bin-center times.
     """
     epochs = mne.EpochsArray(
         chunk,
@@ -156,13 +174,8 @@ def _transform_chunk(
     # trial x channel x frequency x 50-Hz time-bin
     binned = selected.reshape(*selected.shape[:-1], n_bins, cfg.bin_samples).mean(axis=-1)
     bin_times = selected_times.reshape(n_bins, cfg.bin_samples).mean(axis=1)
-
-    # Frequency aggregation occurs after dB normalization and temporal binning.
-    bands = np.stack(
-        [binned[:, :, sl, :].mean(axis=2) for sl in BAND_SLICES.values()],
-        axis=1,
-    )
-    return bands.astype(np.float32, copy=False), bin_times
+    frequency_resolved = np.transpose(binned, (0, 2, 1, 3))
+    return frequency_resolved.astype(np.float32, copy=False), bin_times
 
 
 def _process_task(
@@ -196,7 +209,7 @@ def _process_task(
             )
             if output is None:
                 output = np.empty(
-                    (n_conditions, n_trials, len(BAND_SLICES), n_channels, len(times)),
+                    (n_conditions, n_trials, len(freqs), n_channels, len(times)),
                     dtype=np.float32,
                 )
                 output_times = times.astype(np.float64)
@@ -221,14 +234,16 @@ def preprocess_subject(
     if output_file.exists() and not overwrite:
         with np.load(output_file) as existing:
             saved_config = json.loads(str(existing["metadata_json"].item()))
-        current_config = asdict(cfg)
-        if saved_config != current_config:
+        if not saved_config.get("frequency_resolved", False):
+            logger.info("Legacy band-averaged output will be upgraded: %s", output_file)
+        elif any(saved_config.get(key) != value for key, value in asdict(cfg).items()):
             raise RuntimeError(
                 f"Existing output uses a different preprocessing configuration: {output_file}. "
                 "Run again with --overwrite."
             )
-        logger.info("Skip existing output: %s", output_file)
-        return output_file
+        else:
+            logger.info("Skip existing output: %s", output_file)
+            return output_file
 
     for name in ("per.mat", "img.mat"):
         if not (subject_dir / name).exists():
@@ -236,8 +251,6 @@ def preprocess_subject(
                 f"{subject_dir / name} not found. Extract the participant tar files first."
             )
 
-    info = mne.create_info(channel_names, sfreq=cfg.sfreq, ch_types="eeg")
-    freqs = np.logspace(np.log10(cfg.fmin), np.log10(cfg.fmax), cfg.n_freqs)
     bad_masks = _load_bad_channel_masks(subject_dir, len(channel_names))
 
     logger.info(
@@ -246,6 +259,9 @@ def preprocess_subject(
         int(bad_masks["per"].sum()),
         int(bad_masks["img"].sum()),
     )
+    info = mne.create_info(channel_names, sfreq=cfg.sfreq, ch_types="eeg")
+    freqs = np.logspace(np.log10(cfg.fmin), np.log10(cfg.fmax), cfg.n_freqs)
+    band_indices = _band_indices(freqs)
     per, per_times = _process_task(
         subject_dir / "per.mat", cfg.perception_tmax, info, cfg, freqs, n_jobs, logger
     )
@@ -262,14 +278,32 @@ def preprocess_subject(
         per_times=per_times,
         img_times=img_times,
         freqs=freqs,
-        band_names=np.asarray(list(BAND_SLICES)),
+        band_names=np.asarray(list(band_indices)),
+        band_indices_json=np.asarray(
+            json.dumps(
+                {name: values.tolist() for name, values in band_indices.items()},
+                sort_keys=True,
+            )
+        ),
         channel_names=np.asarray(channel_names),
         per_bad_channels=bad_masks["per"],
         img_bad_channels=bad_masks["img"],
-        metadata_json=np.asarray(json.dumps(asdict(cfg), sort_keys=True)),
+        metadata_json=np.asarray(
+            json.dumps(
+                {
+                    **asdict(cfg),
+                    "frequency_resolved": True,
+                    "band_ranges_hz": BAND_RANGES,
+                    "band_indices": {
+                        name: values.tolist() for name, values in band_indices.items()
+                    },
+                },
+                sort_keys=True,
+            )
+        ),
     )
     os.replace(temp_file, output_file)
-    logger.info("Saved subject output: %s", output_file)
+    logger.info("Saved subject TFR output: %s", output_file)
     return output_file
 
 
