@@ -58,8 +58,8 @@ class PreprocessConfig:
     sfreq: float = 1000.0
     epoch_tmin: float = -0.6
     wavelet_seconds: float = 0.6
-    baseline_tmin: float = -0.5
-    baseline_tmax: float = -0.3
+    db_baseline_tmin: float = -0.5
+    db_baseline_tmax: float = -0.3
     analysis_tmin: float = -0.2
     perception_tmax: float = 0.8
     imagery_tmax: float = 2.5
@@ -134,7 +134,7 @@ def _transform_chunk(
         chunk,
         info,
         tmin=cfg.epoch_tmin,
-        baseline=(None, 0.0),
+        baseline=None,
         verbose=False,
     )
     tfr = epochs.compute_tfr(
@@ -151,7 +151,7 @@ def _transform_chunk(
     # expresses relative amplitude change in dB against -500..-300 ms.
     amplitude = tfr.data
     np.sqrt(amplitude, out=amplitude)
-    base_mask = (tfr.times >= cfg.baseline_tmin) & (tfr.times <= cfg.baseline_tmax)
+    base_mask = (tfr.times >= cfg.db_baseline_tmin) & (tfr.times <= cfg.db_baseline_tmax)
     if not base_mask.any():
         raise RuntimeError("The -500 to -300 ms TFR baseline is absent from the epoch.")
     baseline = amplitude[..., base_mask].mean(axis=-1, keepdims=True)
