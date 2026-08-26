@@ -83,15 +83,15 @@ Run the script below for preprocessing. This step operates on `PreprocData` (alr
 not raw EEG. `preprocess_data.py` applies Morlet wavelet time-frequency analysis and</br>
 baseline dB normalization to the data, then crops and downsamples the result before saving it as a `.npy` file.
 ```
-python preprocess_xie2020_tfr.py \
-  --input-dir data/Danier_2020/PreprocData \
-  --output-dir data/Danier_2020/PreprocTFR
+python preprocess_data.py \
+  --input-dir data/PreprocData \
+  --output-dir data/PreprocTFR
 ```
 If overwrite is necessary, add `--overwrite` to the command:
 ```
-python preprocess_xie2020_tfr.py \
-  --input-dir data/Danier_2020/PreprocData \
-  --output-dir data/Danier_2020/PreprocTFR \
+python preprocess_data.py \
+  --input-dir data/PreprocData \
+  --output-dir data/PreprocTFR \
   --overwrite
 ```
 
