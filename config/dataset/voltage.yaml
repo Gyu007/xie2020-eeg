@@ -1,0 +1,21 @@
+# 전압 입력: script/preprocess.py --method voltage 결과 (100 Hz, epoch 전체: per -0.6~1.1, img -0.6~2.8 s)
+# 학습할 때 시행마다 대역통과를 epoch 전체에 건 뒤 아래 시간 구간으로 자른다.
+name: voltage
+data_dir: data/PreprocVoltage
+# bands와 scopes에 여러 값을 적으면 모든 (대역, 범위) 조합을 각각 다른 실험 폴더로 학습한다.
+# 대역: | theta | alpha | beta | broadband(5-31Hz) (core/preprocessing.py BAND_RANGES) | none(필터 없음)
+# 100 Hz 저장이라 40 Hz 위는 다운샘플링 필터로 약해지고 52-55 Hz가 45-48 Hz로 접혀 들어온다 (경고가 뜸).
+bands: [broadband, theta, alpha, beta]
+scopes: [whole, posterior, anterior]        # whole(63) | anterior(35) | posterior(37) | frontal(24) | central(7) | parietal(16) | temporal(8) | occipital(8)
+                            # anterior·posterior는 중심·측두가 겹치고, 뇌엽 5개는 겹치지 않는다 (구분 기준: core/data.py)
+filter:                     # 대역통과 설정 (none이면 쓰지 않음)
+  order: 4                  # Butterworth 차수 (앞뒤로 두 번 걸어 실제 감쇠는 두 배)
+  pad_type: even            # 필터 전 epoch 양 끝을 늘리는 방식: even(거울 반사) | odd | constant
+  pad_seconds: 1.0          # 늘리는 길이 (초). epoch 길이 - 1점을 넘지 않게 줄어든다
+subjects: [subj01, subj05, subj15] # null              # null = data_dir 안의 subjXX 전부
+tasks: [per, img]
+# 학습·평가에 쓰는 시간 구간 [tmin, tmax) 초. 저장 범위: per -0.6~1.1, img -0.6~2.8
+per_window: [0.2, 0.5]      # 50점
+img_window: [2.0, 2.5]      # 100점
+pseudo_trial_size: 4        # 같은 클래스 시행을 몇 개씩 평균할지 (0 = 원래 시행)
+                            # test를 몇 번 다르게 묶어 평가할지는 평가 노트북의 EVAL_REPEATS에서 정한다

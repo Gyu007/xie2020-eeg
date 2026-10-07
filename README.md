@@ -1,121 +1,45 @@
-# xie2020-eeg
-This repository was created to reproduce experiments in</br>
-[Visual Imagery and Perception Share Neural Representations in the Alpha Frequency Band](https://www.sciencedirect.com/science/article/pii/S096098222030590X)
+# Xie2020 심상 EEG: 후반 구간 지각 → 심상 대조 학습
 
-## Environment Setting
-1. Create the environment and install libraries
-```
-chmod +x setup.sh
-./setup.sh
-```
+Xie, Kaiser & Cichy (2020) 공개 EEG(지각·심상, 사물 12개, 참가자 36명)로,
+**지각 0.2–0.5 s**에서 학습한 지각 인코더를 기준으로 **심상 2.0–2.5 s**를 대조 학습해 분류하는 실험 코드다.
 
-Before running `setup.sh`, check the [PyTorch Previous Versions](https://pytorch.org/get-started/previous-versions/)
-page and select a PyTorch version and CUDA build compatible with the CUDA version supported by your PC.
-Update the PyTorch version numbers and the `--index-url` in the PyTorch installation block in `setup.sh`
-with the command shown on that page. If your PC does not support CUDA, use the CPU installation command
-instead by setting the index URL to `https://download.pytorch.org/whl/cpu`.
+**처음이라면 [`GUIDE.md`](GUIDE.md)부터 읽는다.** 실험의 목적, 대조 학습 개념, 구간을 고른 이유, Colab 실행 방법, 결과 보고 방법이 모두 들어 있다.
 
-2. Jupyter notebook kernel connection
-```
-conda activate neuro-decode
-python -m ipykernel install --user --name neuro --display-name neuro
-```
-`ipykernel` is installed by `setup.sh` through `requirements.txt`, so it does not need to be installed separately.
+## 빠른 시작
 
-## Data available
+1. **데이터 접근**: [공유 구글 드라이브 폴더](https://drive.google.com/drive/folders/1tgr1KRiuKtcO1zXYmUBdc-bBnqIQs_Kx?usp=drive_link)의 접근 권한을 받고, **"드라이브에 바로가기 추가"** 로 `내 드라이브/xie2020_data`를 만든다 (안에 `PreprocVoltage`, `PreprocTFR`).
+2. **코드 올리기**: 이 폴더(`seunghyun`)를 `내 드라이브` 바로 아래에 올린다.
+3. **학습**: 드라이브에서 [`colab_late_window_contrastive.ipynb`](colab_late_window_contrastive.ipynb)를 Colab으로 열고, GPU 런타임에서 셀을 위에서부터 차례로 실행한다. 데이터는 드라이브에서 바로 읽는다.
+4. **평가**: 학습이 끝나면 [`notebook/classification_results.ipynb`](notebook/classification_results.ipynb)(분류·지각 인코더 확인)와 [`notebook/contrastive_results.ipynb`](notebook/contrastive_results.ipynb)(대조 학습 vs 기준선)를 Colab으로 열어 실행한다.
 
-### Download
-Data is provided at [https://osf.io/ykp9w/](https://osf.io/ykp9w/overview).
-To download, run the command below.
-```
-chmod +x data_download.sh
-./data_download.sh
-```
+경로가 다르면 학습 노트북 0번 셀의 `PROJECT_DIR`(이 폴더)·`DATA_SOURCE`(데이터 폴더), 평가 노트북 첫 코드 셀의 `PROJECT_DIR`만 바꾼다.
 
-### Directory
+## 폴더 구성
+
 ```
-data
-├── 📁 PreprocData
-│   ├── 📁 subj01
-│   │   ├── 📈 img.mat            # Imagery EEG
-│   │   ├── 📄 info_channel.mat   # EEG Channel Information
-│   │   └── 📉 per.mat            # Perception EEG
-│   ├── 📁 subj02
-│   ├── ...
-│   ├── 📁 subj38
-│   └── 📄 channel_labels.mat
-├── 📁 RawData
-│   ├── 📁 subj01
-│   │   ├── 📁 img   # Imagery
-│   │   │   ├── 📈 xxx.eeg   # binary data file, containing the voltage values of the EEG
-│   │   │   ├── 📄 xxx.vhdr  # text header file, containing the meta data
-│   │   │   └── 📄 xxx.vmrk  # text marker file, containing information about events
-│   │   └── 📁 per   # Perception
-│   │       ├── 📉 xxx.eeg
-│   │       ├── 📄 xxx.vhdr
-│   │       └── 📄 xxx.vmrk
-│   ├── 📁 subj02
-│   ├── ...
-│   └── 📁 subj38
-└── 📄 readme.txt   # Data Description
+seunghyun/
+├── GUIDE.md                              실험 설명서 (먼저 읽기)
+├── colab_late_window_contrastive.ipynb   Colab 학습 노트북 (드라이브 마운트 → 데이터 확인 → Step 1 분류 → Step 2 대조 학습)
+├── assets/                               설명서 그림 (.png, .pdf)과 그림 생성 스크립트
+├── script/                               실행 스크립트
+│   ├── train_classifier.py               참가자·과제별 12-class 분류 (Step 1)
+│   ├── train_contrastive.py              지각 → 심상 대조 학습 + 심상 분류 (Step 2)
+│   └── …                                 그 밖의 분석 스크립트 (이 실험에서는 쓰지 않음)
+├── config/                               hydra 설정 (학습·입력·모델 기본값)
+├── core/                                 공용 코드 (데이터 읽기, 모델, 손실, 평가)
+├── notebook/                             평가 노트북 (classification_results, contrastive_results는 Colab에서 바로 실행 가능, 출력은 지워 둠)
+├── train_*.sh                            로컬에서 일괄 실행하는 셸 스크립트 (참고)
+└── requirements.txt, environment.yaml, setup.sh, data_download.sh   로컬 환경 (Colab에서는 필요 없음)
 ```
 
-### PreprocData Issue
+학습 결과(`outputs/`)와 로그(`logs/`)는 실행하면 이 폴더 안에 생긴다. 데이터·결과·로그는 git에 올리지 않는다(`.gitignore`).
 
-| Subject | Perception | Imagery |
-|---|---|---|
-| `subj06` | 80 | 78 |
-| `subj11` | 80 | 79 |
-| `subj20` | 80 | 57 |
-| `subj32` | 80 | 78 |
-| `subj33` | 80 | 79 |
+## 환경
 
-- **Add up** the number of trials in 2 sessions
-- It is unclear **how many trials came from which sessions**.
-- This can be found only by **analyzing** `RawData`.
+- Colab: 노트북이 `hydra-core==1.3.6`, `mne==1.12.0`만 설치하고 나머지는 Colab 기본 패키지를 쓴다.
+- 로컬: `bash setup.sh`로 conda 환경(`xie2020`, Python 3.10, `requirements.txt`)을 만든다.
 
-> ⚠️ **Missing Data**
-> - Remove subj12, subj37
+## 참고문헌
 
-
-## Data preprocessing
-Run the script below for preprocessing. This step operates on `PreprocData` (already filtered/ICA-cleaned),</br>
-not raw EEG. `preprocess_data.py` applies Morlet wavelet time-frequency analysis and</br>
-baseline dB normalization to the data, then crops and downsamples the result before saving it as a `.npy` file.
-```
-python preprocess_data.py \
-  --input-dir data/PreprocData \
-  --output-dir data/PreprocTFR
-```
-If overwrite is necessary, add `--overwrite` to the command:
-```
-python preprocess_data.py \
-  --input-dir data/PreprocData \
-  --output-dir data/PreprocTFR \
-  --overwrite
-```
-
-
-## MVPA Cross Decoding
-Cross decoding experiments are possible in `binary_classification_mvpa.ipynb`.</br>
-It supports experiments on three bands by changing the `band (theta, alpha, beta)`.
-
-## Result
-- Theta (5-7 Hz)
-![Theta](assets/result_theta.png)
-
-- **Alpha (8-13 Hz)**
-![Alpha](assets/result_alpha.png)
-
-- Beta (14-31 Hz)
-![Beta](assets/result_beta.png)
-
-The shared neural representation between Perception and Imagery is observed only in the **alpha band (8-13 Hz)**, consistent with the paper.
-> ⚠️ However, because the implementation code is different, the time interval in which the shared expression appears may differ from the paper.
-
-## Reference
-```
-Xie, Siying, Daniel Kaiser, and Radoslaw M. Cichy.
-"Visual imagery and perception share neural representations in the alpha frequency band."
-Current Biology 30.13 (2020): 2621-2627.
-```
+- Xie, S., Kaiser, D., & Cichy, R. M. (2020). Visual imagery and perception share neural representations in the alpha frequency band. *Current Biology*. 데이터: OSF [ykp9w](https://osf.io/ykp9w/)
+- Lawhern, V. J., et al. (2018). EEGNet: a compact convolutional neural network for EEG-based brain–computer interfaces. *Journal of Neural Engineering*.

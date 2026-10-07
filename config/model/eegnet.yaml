@@ -1,0 +1,13 @@
+# EEGNet (Lawhern et al., 2018)을 TFR·전압 입력에 맞춘 변형. 채널·클래스 수는 입력에서 정해진다.
+# *_kernel_s는 초 단위이고, 입력 표본화율로 바꿔 홀수 표본 수로 쓴다.
+name: eegnet
+params:
+  temporal_kernel_s: 0.22   # 시간 합성곱 길이: TFR(50 Hz) 11칸, 전압(100 Hz) 23점
+  separable_kernel_s: 0.14  # 분리 합성곱 길이: TFR 7칸, 전압 15점
+  dropout: 0.25
+  f1: 8                     # 시간 필터 수
+  d: 2                      # 시간 필터당 공간 필터 수
+  f2: 16                    # 분리 합성곱 뒤 특징 수
+  pool1: 2                  # 풀링 크기 (표본 수 단위)
+  pool2: 2
+  n_bins: 4                 # 분류 직전 시간축을 몇 구간으로 평균할지

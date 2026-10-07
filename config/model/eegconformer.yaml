@@ -1,0 +1,14 @@
+# EEG-Conformer (Song et al., 2023)를 TFR·전압 입력에 맞춘 작은 변형.
+# *_kernel_s는 초 단위이고, 입력 표본화율로 바꿔 홀수 표본 수로 쓴다.
+name: eegconformer
+params:
+  temporal_kernel_s: 0.22   # 시간 합성곱 길이: TFR 11칸, 전압 23점
+  dropout: 0.25
+  dim: 40                   # 토큰 차원 (heads로 나누어떨어져야 함)
+  heads: 4
+  depth: 2                  # Transformer 층 수
+  pool: 5                   # 토큰을 만들 때 시간 풀링 크기·간격 (표본 수 단위)
+  stride: 2
+  ff_mult: 4                # Transformer 안쪽 층 너비 = dim x ff_mult
+  positional_encoding: true
+  n_bins: 4

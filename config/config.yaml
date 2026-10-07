@@ -1,0 +1,43 @@
+# 분류 학습 메인 설정 (script/train_classifier.py).
+# 입력과 모델은 아래 defaults에서 고른다. 명령줄에서 바꾸는 예:
+#   python script/train_classifier.py dataset=voltage model=eegconformer
+#   python script/train_classifier.py "dataset.scopes=[whole,posterior]" training.epochs=50
+#   python script/train_classifier.py -m model=eegnet,eegconformer      # 여러 조합을 차례로
+# 상대 경로는 모두 github/ 폴더 기준이다.
+defaults:
+  - dataset: voltage          # config/dataset/{tfr,voltage}.yaml
+  - model: eegnet         # config/model/{eegnet,eegconformer}.yaml
+  - _self_
+  - override hydra/job_logging: none        # hydra는 로그 설정을 건드리지 않는다 (로그는 core.Logger가 logs/에 남김)
+  - override hydra/hydra_logging: none
+
+training:
+  n_folds: 5                  # 참가자·과제별 StratifiedKFold 개수
+  folds: null                 # null = 전부, 예: [0] = 첫 fold만 (시험 실행용)
+  validation_fraction: 0.25   # train+검증 중 검증(조기 종료·체크포인트 선택) 비율
+  split_seed: 42              # 데이터 분할과 pseudo-trial 묶음 seed
+  seed: 42                    # 가중치 초기화·미니배치 순서 seed
+  epochs: 300
+  patience: null              # null = 조기 종료 없이 epochs까지 학습. 정수 = 선택 기준이 이만큼 epoch 동안 나아지지 않으면 멈춤
+  selection_metric: accuracy  # 체크포인트 선택: accuracy(검증 정확도, 같으면 손실 낮은 쪽) | loss
+  validation_repeats: 10      # 검증 시행을 몇 가지로 묶어 평균할지 (처음에 정해 끝까지 고정)
+  batch_size: 16
+  learning_rate: 1.0e-3       # AdamW
+  weight_decay: 1.0e-4
+  grad_clip: 1.0              # 기울기 크기(노름) 상한
+  standardize: true           # 채널별 z-score (train 원래 시행으로 평균·표준편차). false = 입력 단위 그대로
+  deterministic: true         # 결정적 연산을 요청 (없는 연산은 경고만 하므로, 모델을 바꾸면 재현성을 다시 확인)
+
+run:
+  output_dir: outputs/classification   # 실험마다 <입력>_<대역>_<범위>_<모델>_<해시>/ 폴더 (해시: 설정 + 학습 코드)
+  log_dir: logs
+  device: auto                # auto | cpu | cuda | cuda:0
+  overwrite: false            # true면 끝난 fold도 다시 학습
+
+hydra:
+  job:
+    chdir: false              # 작업 폴더를 바꾸지 않는다 (상대 경로가 github/ 기준으로 유지됨)
+  run:
+    dir: ${run.output_dir}/_hydra/${now:%Y%m%d_%H%M%S}      # hydra가 실행 설정·명령줄 변경을 기록하는 곳
+  sweep:
+    dir: ${run.output_dir}/_hydra/${now:%Y%m%d_%H%M%S}_multirun

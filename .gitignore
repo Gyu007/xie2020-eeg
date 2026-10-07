@@ -1,2 +1,13 @@
-# Visual Studio Code
-.vscode
+# Data and generated files
+data/
+outputs/
+logs/
+osf_temp_download/
+
+# Python / Jupyter
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Editors
+.vscode/

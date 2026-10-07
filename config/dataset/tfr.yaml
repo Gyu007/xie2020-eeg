@@ -1,0 +1,14 @@
+# TFR 입력: script/preprocess.py --method tfr 결과 (Morlet 진폭 dB, 50 Hz, 20 ms 구간 평균)
+name: tfr
+data_dir: data/PreprocTFR
+# bands와 scopes에 여러 값을 적으면 모든 (대역, 범위) 조합을 각각 다른 실험 폴더로 학습한다.
+bands: [broadband, theta, alpha, beta]              # theta | alpha | beta | broadband(5-31 Hz 20개 주파수 전체 평균)
+scopes: [whole, posterior, anterior]         # whole(63) | anterior(35) | posterior(37) | frontal(24) | central(7) | parietal(16) | temporal(8) | occipital(8)
+                            # anterior·posterior는 중심·측두가 겹치고, 뇌엽 5개는 겹치지 않는다 (구분 기준: core/data.py)
+subjects: [subj01, subj05, subj15]              # null = data_dir 안의 subjXX 전부, 예: [subj01, subj02]
+tasks: [per, img]           # 과제마다 따로 학습한다
+# 학습·평가에 쓰는 시간 구간 [tmin, tmax) 초. 저장 범위: per -0.2~0.8, img -0.2~2.5
+per_window: [0.2, 0.5]      # 25칸
+img_window: [2.0, 2.5]      # 75칸
+pseudo_trial_size: 4        # 같은 클래스 시행을 몇 개씩 평균할지 (0 = 원래 시행)
+                            # test를 몇 번 다르게 묶어 평가할지는 평가 노트북의 EVAL_REPEATS에서 정한다

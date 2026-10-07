@@ -1,0 +1,23 @@
+# 심상 범주(4-class) 분류 설정 (script/train_category.py, script/eval_category.py).
+# 입력·모델·학습 설정은 config/config.yaml을 그대로 불러오고, 아래 값만 바꾼다.
+# 명령줄에서 바꾸는 예:
+#   python script/train_category.py dataset=tfr "dataset.subjects=[subj01, subj05]"
+#   python script/train_category.py dataset=voltage "dataset.img_window=[2.0,2.5]" training.epochs=200
+# 상대 경로는 모두 github/ 폴더 기준이다.
+defaults:
+  - config
+  - _self_
+
+category:
+  # 범주: 식물(apple, carrot, rose) / 동물(butterfly, chicken, sheep) / 사물(car, chair, violin) / 신체(ear, eye, hand)
+  # 클래스 번호 0~11을 3개씩 끊은 것과 같다 (범주 = 클래스 번호 // 3). 결과를 보기 전에 고정한 정의다.
+  # fold k(0, 1, 2)에서는 범주마다 k번째 그림(클래스 3c + k)을 학습에서 완전히 빼고 test(unseen)로만 쓴다.
+  #   fold 0: apple, butterfly, car, ear / fold 1: carrot, chicken, chair, eye / fold 2: rose, sheep, violin, hand
+  seen_test_fraction: 0.2     # 학습에 쓰는 그림의 시행 중 test(seen, 참고용)로 떼어 둘 비율
+
+dataset:
+  tasks: [img]                # 심상만 학습한다
+  img_window: [2.0, 2.5]      # TFR 25칸, 전압 50점
+
+run:
+  output_dir: outputs/category   # 실험마다 <입력>_<대역>_<범위>_<모델>_<해시>/ 폴더

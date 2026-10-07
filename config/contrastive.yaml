@@ -1,0 +1,75 @@
+# 대조 학습 메인 설정 (script/train_contrastive.py).
+# 심상·지각 입력과 모델은 기존 config/dataset/*.yaml, config/model/*.yaml을 그대로 불러온다.
+# 명령줄에서 바꾸는 예:
+#   python script/train_contrastive.py perception.experiment=outputs/classification/<지각 실험 폴더>
+#   python script/train_contrastive.py dataset@imagery.dataset=tfr "imagery.dataset.bands=[alpha]"
+#   python script/train_contrastive.py perception.mode=scratch model@imagery.model=eegconformer
+# 상대 경로는 모두 github/ 폴더 기준이다.
+defaults:
+  - dataset@imagery.dataset: voltage     # 심상 입력 (voltage | tfr)
+  - model@imagery.model: eegnet          # 심상 인코더
+  - dataset@perception.dataset: voltage  # 지각 입력 (perception.mode=scratch일 때만 사용)
+  - model@perception.model: eegnet       # 지각 인코더 (perception.mode=scratch일 때만 사용)
+  - _self_
+  - override hydra/job_logging: none
+  - override hydra/hydra_logging: none
+
+imagery:
+  dataset:
+    bands: [broadband]           # 여러 개를 적으면 (대역, 범위) 조합마다 실험 폴더가 따로 생긴다
+    scopes: [whole]
+
+perception:
+  mode: pretrained          # pretrained: train_classifier 체크포인트를 불러와 고정 | scratch: 처음부터 함께 학습
+  # pretrained일 때: 지각 체크포인트가 있는 train_classifier 실험 폴더 (subjXX/per/foldK/best.pt).
+  # 지각 입력·모델 설정은 그 폴더의 config.yaml을 따르고, 아래 dataset/model은 쓰지 않는다.
+  experiment: null
+  dataset:                  # scratch일 때: 한 가지 대역·범위만 쓴다
+    bands: [broadband]
+    scopes: [whole]
+
+contrastive:
+  epochs: 300
+  learning_rate: 1.0e-3
+  batch_size: 48            # 대조 학습 단계의 심상 배치 크기 (지각은 train 전체). 144 = 48 x 3, 12클래스가 빠질 확률 ~1.5%
+  temperature: 0.1          # 교차 대조 손실의 온도 τ
+  symmetric: true           # 심상→지각에 지각→심상 방향 손실도 더해 평균
+  projection_dim: 64        # scratch일 때 공통 공간 차원 (pretrained는 지각 임베딩 차원을 그대로 씀)
+
+probe:                      # 심상 인코더 고정 + 분류층만 학습
+  enabled: true
+  epochs: 100
+  learning_rate: 1.0e-3
+
+finetune:                   # 대조 학습 가중치에서 시작해 인코더까지 학습
+  enabled: true
+  epochs: 200
+  learning_rate: 1.0e-4
+
+training:                   # 분할·seed·배치 등 공통 설정 (pretrained 모드는 분할 설정이 지각 실험과 같아야 함)
+  n_folds: 5
+  folds: null               # null = 전부, 예: [0]
+  validation_fraction: 0.25
+  split_seed: 42
+  seed: 42
+  selection_metric: accuracy
+  validation_repeats: 10
+  batch_size: 32            # probe·finetune 배치 크기 (대조 학습 단계는 contrastive.batch_size)
+  weight_decay: 1.0e-4
+  grad_clip: 1.0
+  standardize: true
+  deterministic: true
+
+run:
+  output_dir: outputs/contrastive
+  log_dir: logs
+  device: auto
+  overwrite: false
+
+hydra:
+  job:
+    chdir: false
+  run:
+    dir: ${run.output_dir}/_hydra/${now:%Y%m%d_%H%M%S}
+  sweep:
+    dir: ${run.output_dir}/_hydra/${now:%Y%m%d_%H%M%S}_multirun
