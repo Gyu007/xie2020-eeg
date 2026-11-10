@@ -7,7 +7,7 @@ Xie, Kaiser & Cichy (2020) 공개 EEG(지각·심상, 사물 12개, 참가자 36
 
 ## 빠른 시작
 
-1. **데이터 접근**: [공유 구글 드라이브 폴더](https://drive.google.com/drive/folders/1tgr1KRiuKtcO1zXYmUBdc-bBnqIQs_Kx?usp=drive_link)의 접근 권한을 받고, **"드라이브에 바로가기 추가"** 로 `내 드라이브/xie2020_data`를 만든다 (안에 `PreprocVoltage`, `PreprocTFR`).
+1. **데이터 접근**: [공유 구글 드라이브 폴더](https://drive.google.com/drive/folders/1AR_bowLzXRgb3N8dv4s3E6dMBc-gLaBb?usp=sharing)의 접근 권한을 받고, **"드라이브에 바로가기 추가"** 로 `내 드라이브/xie2020_data`를 만든다 (안에 `PreprocVoltage`, `PreprocTFR`).
 2. **코드 올리기**: 이 폴더(`seunghyun`)를 `내 드라이브` 바로 아래에 올린다.
 3. **학습**: 드라이브에서 [`colab_late_window_contrastive.ipynb`](colab_late_window_contrastive.ipynb)를 Colab으로 열고, GPU 런타임에서 셀을 위에서부터 차례로 실행한다. 데이터는 드라이브에서 바로 읽는다.
 4. **평가**: 학습이 끝나면 [`notebook/classification_results.ipynb`](notebook/classification_results.ipynb)(분류·지각 인코더 확인)와 [`notebook/contrastive_results.ipynb`](notebook/contrastive_results.ipynb)(대조 학습 vs 기준선)를 Colab으로 열어 실행한다.
